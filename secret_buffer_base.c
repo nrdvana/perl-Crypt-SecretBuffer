@@ -108,8 +108,51 @@ void secret_buffer_set_len(secret_buffer *buf, size_t new_len) {
       SvCUR(buf->stringify_sv)= new_len;
 }
 
+/* Does this object overload stringification?  (possibly by inheriting it) */
+static bool sb_has_string_overload(pTHX_ SV *obj) {
+   HV *stash= SvSTASH(SvRV(obj));
+   /* overload stores the handler for '""' in the stash as a method named ("" */
+   return stash && Gv_AMG(stash) && gv_fetchmeth(stash, "(\"\"", 3, -1);
+}
+
+/* Check that 'thing' can usefully be seen as a string, and return the SV to read it from,
+ * which is 'thing' itself or the scalar it refers to.  The result is a plain scalar, a
+ * SecretBuffer, a Span, or an object which overloads stringification, and its 'get' magic
+ * has been called.
+ * Anything else croaks: that means references and globs, whose only string form is perl's
+ * default like "HASH(0x1234)", which is never what the caller meant.
+ */
+static SV *sb_stringlike_sv(pTHX_ SV *thing) {
+   /* Values like substr() results and tied scalars are not defined until fetched */
+   SvGETMAGIC(thing);
+   /* A ref to a scalar (but not a ref to an object) means that scalar */
+   if (SvROK(thing) && !sv_isobject(thing)) {
+      thing= SvRV(thing);
+      /* A ref to an array, hash, or sub would otherwise silently act as an empty string,
+       * and a ref to a ref as its address. */
+      if (SvTYPE(thing) == SVt_PVAV || SvTYPE(thing) == SVt_PVHV || SvTYPE(thing) == SVt_PVCV
+         || SvTYPE(thing) == SVt_PVFM || SvTYPE(thing) == SVt_PVIO
+         || (SvROK(thing) && !sv_isobject(thing)))
+         croak("Expected a string, scalar-ref, SecretBuffer, or Span, but got a ref to %s",
+            sv_reftype(thing, 0));
+      SvGETMAGIC(thing);
+   }
+   /* Any reference at this point is an object */
+   if (SvROK(thing)) {
+      if (!secret_buffer_from_magic(thing, 0) && !secret_buffer_span_from_magic(thing, 0)
+         && !sb_has_string_overload(aTHX_ thing))
+         croak("Expected a string, scalar-ref, SecretBuffer, or Span, but got a %s object"
+            " which does not overload stringification", sv_reftype(SvRV(thing), 1));
+   }
+   /* a glob would stringify as its name */
+   else if (isGV_with_GP(thing))
+      croak("Expected a string, scalar-ref, SecretBuffer, or Span, but got a GLOB");
+   return thing;
+}
+
 /* Return a pointer to some data and the length of that data, using SvPVbyte or equivalent
  * for SecretBuffer or SecretBuffer::Span objects.
+ * Croaks for anything which can't usefully be seen as a string of bytes.
  */
 const char *secret_buffer_SvPVbyte(SV *thing, STRLEN *len_out) {
    dTHX;
@@ -118,15 +161,8 @@ const char *secret_buffer_SvPVbyte(SV *thing, STRLEN *len_out) {
    // The string is not NUL-terminated, so the user must use this value
    if (!len_out)
       croak("len_out is required");
-   /* Values like substr() results and tied scalars are not defined until fetched */
    if (thing)
-      SvGETMAGIC(thing);
-   // if it is a ref to something that isn't an object (like a scalar-ref)
-   // then load from that instead.
-   if (thing && SvROK(thing) && !sv_isobject(thing)) {
-      thing= SvRV(thing);
-      SvGETMAGIC(thing);
-   }
+      thing= sb_stringlike_sv(aTHX_ thing);
    // NULL or undef represent an empty string
    if (!thing || !SvOK(thing)) {
       *len_out= 0;
@@ -145,9 +181,8 @@ const char *secret_buffer_SvPVbyte(SV *thing, STRLEN *len_out) {
       *len_out= span->lim - span->pos;
       return src_buf->data? (src_buf->data + span->pos) : "";
    }
-   else {
+   else
       return SvPVbyte(thing, *len_out);
-   }
 }
 
 /* Return true if 'ptr' points into the allocated memory of 'buf'.

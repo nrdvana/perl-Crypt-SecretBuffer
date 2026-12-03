@@ -531,6 +531,38 @@ subtest charset_codepoint_0x80 => sub {
    is( $found && $found->pos, 1, 'found at byte 1' );
 };
 
+# Same rule as the SecretBuffer methods: a pattern or comparison argument which is a
+# reference or glob with only perl's default stringification is always a bug.
+subtest pattern_argument_types => sub {
+   { package Local::Plain; sub new { bless {}, shift } }
+   { package Local::Stringy; use overload '""' => sub { 'ab' }; }
+   my $buf= secret('abcdef');
+   for ([ arrayref => [ 1 ] ], [ hashref => {} ], [ coderef => sub { 1 } ], [ 'ref to ref' => \\'ab' ],
+        [ glob => *STDOUT ], [ globref => \*STDOUT ],
+        [ 'object without overloading' => Local::Plain->new ],
+   ) {
+      my ($name, $pattern)= @$_;
+      for my $method (qw( parse rparse scan starts_with ends_with trim ltrim rtrim cmp )) {
+         my $span= $buf->span;
+         like( dies { $span->$method($pattern) }, qr/Expected a string/, "$method: $name dies" );
+         is( [ $span->pos, $span->lim ], [ 0, 6 ], "$method: $name leaves the span unchanged" );
+      }
+   }
+   like( dies { $buf->span->cmp(qr/x/) }, qr/Expected a string/, 'cmp with a regexp dies' );
+
+   for ([ string => 'ab' ], [ 'scalar-ref' => \'ab' ], [ SecretBuffer => secret('ab') ],
+        [ Span => secret('xabx')->span(1, 2) ],
+        [ 'object with overloaded stringification' => bless({}, 'Local::Stringy') ],
+   ) {
+      my ($name, $pattern)= @$_;
+      ok( $buf->span->starts_with($pattern), "starts_with: $name" );
+      my $span= $buf->span;
+      ok( $span->parse($pattern), "parse: $name" );
+      is( $span->pos, 2, "parse: $name advanced pos" );
+      is( $buf->span(0, 2)->cmp($pattern), 0, "cmp: $name" );
+   }
+};
+
 subtest clean_namespace => sub {
    my $ns= \%Crypt::SecretBuffer::Span::;
    my @public= qw(

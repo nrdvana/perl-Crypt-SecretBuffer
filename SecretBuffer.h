@@ -99,7 +99,10 @@ typedef struct {
 extern bool secret_buffer_parse_init(secret_buffer_parse *parse,
    secret_buffer *buf, size_t pos, size_t lim, int encoding);
 
-/* Initialize a parse struct, either from a Span, or a SecretBuffer, or a plain Scalar.
+/* Initialize a parse struct, either from a Span, or a SecretBuffer, or a plain Scalar, or a
+ * ref to one of those, or an object which overloads stringification.  Returns false and sets
+ * ->error if the scalar is undef or the Span is invalid.  Croaks for anything else.
+ * (rather than stringifying uselessly to "HASH(0x1234)" and hiding bugs)
  */
 extern bool secret_buffer_parse_init_from_sv(secret_buffer_parse *parse, SV *sv);
 
@@ -261,6 +264,8 @@ extern void secret_buffer_splice_sv(secret_buffer *buf, size_t ofs, size_t len, 
  * returning a pointer into a SecretBuffer, namely that if you alter that SecretBuffer
  * elsewhere the pointer is no longer valid.  It may even return a pointer to static data.
  * The string is *NOT* terminated with a NUL byte, and you must pass 'len_out'.
+ * This applies the same rule as secret_buffer_parse_init_from_sv for what counts as a string,
+ * and croaks for the rest, except that undef is an empty string.
  */
 extern const char * secret_buffer_SvPVbyte(SV *thing, STRLEN *len_out);
 

@@ -82,12 +82,15 @@ bool secret_buffer_parse_init(secret_buffer_parse *parse,
    return true;
 }
 
-/* Initialize a parse struct, either from a Span, or a SecretBuffer, or a plain Scalar.
+/* Initialize a parse struct, either from a Span, or a SecretBuffer, or a plain Scalar
+ * (or a ref to one of those, or an object which overloads stringification).
+ * Croaks for anything else that perl could stringify, like other references and globs.
  */
 bool secret_buffer_parse_init_from_sv(secret_buffer_parse *parse, SV *sv) {
    dTHX;
    secret_buffer *sb;
    secret_buffer_span *span;
+   sv= sb_stringlike_sv(aTHX_ sv);
    /* Is the sv a Span object? */
    if ((span= secret_buffer_span_from_magic(sv, 0))) {
       SV **sb_sv= hv_fetchs((HV*)SvRV(sv), "buf", 1);
