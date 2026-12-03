@@ -169,40 +169,26 @@ Only remove from the end of the Span
 
 =method parse_lenprefixed
 
-  @spans= $span->parse_lenprefixed($format, $count)
+  ($str)= $span->parse_lenprefixed         # count=1
     or croak $span->last_error;
-  
-  # default $format is 'w', Big-Endian Base128
-  # default $count is 1
-  $span= $span->parse_lenprefixed;
-  
-  @spans= $span->parse_lenprefixed(5); # count=5
-  @spans= $span->parse_lenprefixed(-1); # count=as many as available
-  $spans= $span->parse_lenprefixed('N'); # format = 'N', Big-Endian 32-bit
+  @spans= $span->parse_lenprefixed(5);     # count=5
+  @spans= $span->parse_lenprefixed(-1);    # count=as many as available
 
 Parse one or more length-prefixed spans from the start of this span, returning a list of Span
-objects and updating C<pos> if fully successful.  This first parses a length specifier, using
-the integer-format specifiers from perl's C<pack>:
+objects and updating C<pos> if fully successful.  Each length is a variable-length
+Base128-BigEndian integer (C<w> in perl's C<pack>), as written by
+L<Crypt::SecretBuffer/append_lenprefixed>.
 
-  # w         variable-length base128 big-endian with continuation bit
-  # w<        variable-length base128 little-endian with continuation bit
-  # Q>  Q<    64-bit big-endian or little-endian
-  # L>  L<    32-bit big-endian or little-endian
-  # S>  S<    16-bit big-endian or little-endian
-  # C          8-bit
-  # N         32-bit big-endian
-  # n         16-bit big-endian
-  # V         32-bit little-endian
-  # v         16-bit little-endian
-
-Then it ensures there are enough remaining bytes in the span, then generates a Span object for
-those bytes.  It repeats this process C<$count> times, or until the end of the span if
-C<$count == -1>.
+This is shorthand for C<< parse_packed("(w/a*)$count") >>, with C<*> for a C<$count> of C<-1>.
+For other length encodings, use L</parse_packed> directly, like
+C<< $span->parse_packed('(N/a*)*') >>.
 
 If I<all> repetitions succeed, it advances L</pos> of the span it was called on and returns the
 list of Spans.  If I<any> fail (due to early end of span or integer overflow) this returns an
 empty list and sets the L</last_error> attribute.  For C<$count == -1>, the final
 length-prefixed string must end at exactly the end of the span, or it is considered a failure.
+A C<$count> of C<-1> on an empty span succeeds with an empty list, so check L</last_error> to
+tell this apart from failure.
 
 =method parse_base128be
 
@@ -227,38 +213,76 @@ On failure, returns C<undef> and sets L</last_error>.
 
 =method unpack
 
-Variants:
+  my @values= $span->unpack('C/a* N');         # does not change pos
+  my $arrayref= $span->unpack_to_array($format);
+  my @values= $span->parse_packed($format)       # advances pos
+    or die $span->last_error;
+  my $arrayref= $span->parse_packed_to_array($format);
+
+This is like perl's own C<unpack>, for decoding the framing around the secret parts of a
+message.  Integers are returned as plain (non-secret) perl numbers.  Bytes (C<a>) are returned
+as Span objects referring to this span's buffer, so the secret is never copied into a perl
+scalar.
+
+C<unpack> and C<unpack_to_array> do not change L</pos>.  C<parse_packed> and
+C<parse_packed_to_array> advance L</pos> past the bytes they decoded, but only if the whole
+format succeeded.
+
+If the span does not hold the data the format describes, these return an empty list (or
+C<undef> for the C<_to_array> variants), set L</last_error>, and leave L</pos> unchanged.
+They die if the C<$format> is invalid or unsupported.
 
 =over
 
-=item unpack_to_array
+=item Supported codes
 
-Returns an arrayref.
+  c  C          signed / unsigned 8-bit
+  s  S          signed / unsigned 16-bit, host byte order
+  l  L          signed / unsigned 32-bit, host byte order
+  q  Q          signed / unsigned 64-bit, host byte order
+  n  N          unsigned 16 / 32-bit big-endian
+  v  V          unsigned 16 / 32-bit little-endian
+  w             variable-length base128, big-endian (perl's BER integer)
+  W             ASN.1 DER length         ** not perl's meaning of 'W' **
+  a             bytes, returned as a Span
+  x             skip a byte
+  ( ... )       group
 
-=item parse_packed
+=item 'W' is the ASN.1 DER length
 
-Advances L</pos>.
+B<In perl, C<W> means a character value which can be above 255.>  That has no use for a byte
+buffer, so here C<W> is instead the length encoding of ASN.1 DER, the same as
+L</parse_asn1_der_length> and L<Crypt::SecretBuffer/append_asn1_der_length>.  C<W/a*> reads
+the length and contents of a DER element.  It takes no C<< < >> or C<< > >> modifier.
 
-=item parse_packed_to_array
+=item Modifiers
 
-Advances L</pos> and returns an arrayref.
+C<< < >> and C<< > >> select little-endian or big-endian on C<s S l L q Q> and on groups, as in
+perl.  As an extension, they are also allowed on C<w>: C<< w< >> is the little-endian base128
+used by Google Protocol Buffers, and C<< w> >> is the same as C<w>.
+
+=item Repeat counts
+
+A count of C<N> or C<[N]> repeats the item, or for C<a> and C<x> it is the number of bytes.
+C<*> repeats until the end of the span, and the data must end on a whole item: C<N*> on
+5 bytes fails rather than ignoring the last byte.  On C<a>, C<*> takes the rest of the span.
+
+=item Length or count prefixes with '/'
+
+An integer followed by C</> supplies the count of the next item.  C<N/a*> reads a 32-bit
+length followed by that many bytes, and C<C/(n v)> reads an 8-bit count followed by that many
+groups.  Unlike perl, a length longer than the remaining data is an error instead of
+returning truncated bytes.
+
+=item Not supported
+
+Floating point, strings other than C<a>, C<U>, C<j J i I p P>, C<@ . X>, and C<!> are not
+supported.
 
 =back
 
-  my (@nonsecret_values)= $span->unpack('VvvV[6]');  # perl's pack() notation
-  my (@nonsecret_values)= $span->parse_packed($foramt);
-  my $arrayref= $span->unpack_to_array($format);
-  my $arrayref= $span->parse_packed_to_array($format);
-
-This is like perl's own C<unpack>, although it only supports the numeric formats for 8, 16, 32,
-and 64 bit values, and the endian indicators.  The values are assumed to be non-secret, because
-there's really no useful way to unpack secret integers and still be able to use them in a perl
-script.  This is intended for decoding the framing of secret parts of a message.
-
-This returns false if there are not enough byytes in the span to satisfy the unpack.
-It dies if the C<$format> string is invalid or unsupported.
-
-C<unpack> does not advance the L</pos> of the span.  The C<parse_packed> variants do.
+On perls with 32-bit integers, 64-bit values which don't fit are returned as L<Math::BigInt>
+objects.
 
 =method consume_bom
 

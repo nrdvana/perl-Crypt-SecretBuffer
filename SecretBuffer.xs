@@ -409,31 +409,9 @@ static IV parse_alloc_flags(pTHX_ SV *sv) {
    croak("Unknown flag %s", SvPV_nolen(sv));
 }
 
-/* encoding-type for Span->parse_lenprefixed */
-#define BASE128LE       1
-#define BASE128BE       2
-#define ASN1_DER_LENGTH 3
-
-static IV parse_lenprefixed_type(pTHX_ SV *sv) {
-   if (sv && SvIOK(sv)) {
-      IV val= SvIV(sv);
-      if (val < 1 || val > 3)
-         croak("Unknown encoding type %ld", (long)val);
-      return val;
-   } else if (sv && SvOK(sv)) {
-      STRLEN len;
-      const char *str= SvPV(sv, len);
-      if (strcmp(str, "BASE128LE") == 0) return BASE128LE;
-      if (strcmp(str, "BASE128BE") == 0) return BASE128BE;
-      if (strcmp(str, "ASN1_DER_LENGTH") == 0) return ASN1_DER_LENGTH;
-      croak("Unknown encoding type '%s'", str);
-   }
-}
-
 /* for typemap to automatically convert flags */
 typedef int secret_buffer_io_flags;
 typedef int secret_buffer_alloc_flags;
-typedef int secret_buffer_lenprefixed_type;
 
 typedef sb_console_state maybe_console_state;
 typedef sb_console_state auto_console_state;
@@ -766,34 +744,23 @@ append_base128be(buf, val)
       secret_buffer_append_uv_base128be(buf, val);
 
 void
-append_lenprefixed(buf, ...)
+append_pack(buf, ...)
    secret_buffer *buf
+   ALIAS:
+      append_lenprefixed = 1
    INIT:
-      size_t bytes_needed= 0;
-      IV i;
-      secret_buffer_byte_range stack_ranges[16], *ranges= stack_ranges;
-      if ((items-1) > 16) {
-         Newx(ranges, (items-1), secret_buffer_byte_range);
-         SAVEFREEPV(ranges);
-      }
+      const char *fmt= "(w/a*)*"; /* format of append_lenprefixed */
+      STRLEN fmt_len= 7;
+      int first_arg= 1;
    PPCODE:
-      /* Add up all the lengths and over-estimate 10 bytes (64 bits / 7) for each length */
-      for (i= 1; i < items; i++) {
-         ranges[i-1].ptr= (const U8*) secret_buffer_SvPVbyte(ST(i), &ranges[i-1].len);
-         bytes_needed += 10 + ranges[i-1].len;
+      if (ix == 0) {
+         if (items < 2)
+            croak("Usage: $buf->append_pack($format, ...)");
+         fmt= SvPVbyte(ST(1), fmt_len);
+         first_arg= 2;
       }
-      /* copy out any arguments that refer to this buffer, before it changes */
-      sb_unalias_ranges(aTHX_ buf, ranges, items-1);
-      /* ensure space with one reallocation */
-      secret_buffer_alloc_at_least(buf, buf->len + bytes_needed);
-      /* append each length and span to the buffer */
-      for (i= 0; i < items-1; i++) {
-         size_t buf_pos;
-         secret_buffer_append_uv_base128be(buf, ranges[i].len);
-         buf_pos= buf->len;
-         secret_buffer_set_len(buf, buf_pos + ranges[i].len);
-         memcpy(buf->data + buf_pos, ranges[i].ptr, ranges[i].len);
-      }
+      secret_buffer_append_pack(buf, fmt, fmt_len, &ST(first_arg), items - first_arg);
+      XSRETURN(1); /* return self for chaining */
 
 IV
 memcmp(lhs, rhs, reverse=false)
@@ -1431,80 +1398,6 @@ scan(self, pattern=NULL, flags= 0)
          XSRETURN(1); // use self pointer in ST(0)
       }
 
-void
-parse_lenprefixed(self, fmt_sv= NULL, count_sv= NULL)
-   SV *self
-   SV *fmt_sv
-   SV *count_sv
-   INIT:
-      secret_buffer_span *span= secret_buffer_span_from_magic(self, SECRET_BUFFER_MAGIC_OR_DIE);
-      secret_buffer_parse p;
-      UV len;
-      size_t ofs;
-      const U8 *fmt= NULL;
-      STRLEN fmt_len= 0;
-      AV *unpacked_vals= NULL;
-      IV count= 1;
-      /* treat an invalid span as a bug, rather than returning it to the user in the err_out param */
-      if (!secret_buffer_parse_init_from_sv(&p, self))
-         croak("%s", p.error);
-      if (fmt_sv) {
-         /* If the format looks like a number, it's the count */
-         if (!count_sv && looks_like_number(fmt_sv))
-            count_sv= fmt_sv;
-         else {
-            fmt= (const U8*) SvPVbyte(fmt_sv, fmt_len);
-            unpacked_vals= newAV_mortal();
-         }
-      }
-      if (count_sv) {
-         count= SvIV(count_sv);
-         /* -1 means as many as possible, but other negative values are not permitted */
-         if (count < -1)
-            croak("Invalid count");
-      }
-   PPCODE:
-      while (count && p.pos < p.lim) {
-         if (fmt_len) { /* custom unpack format if fmt is defined, else base128be */
-            SV *len_sv;
-            if (!sb_parse_unpack(&p, fmt, fmt_len, unpacked_vals, 0, 0)) {
-               span->last_error= p.error;
-               XSRETURN_EMPTY;
-            }
-            if (av_count(unpacked_vals) != 1)
-               croak("unpack specification must return exactly one integer");
-            /* number of bytes must fit in UV.  The sb_parse_unpack returns a UV or IV if
-             * possible, or a BigInt on 4-byte IV perls if the value can't fit in UV/IV. */
-            len_sv= av_pop(unpacked_vals);
-            if (SvUOK(len_sv))
-               len= SvUV(len_sv);
-            else if (SvIOK(len_sv) && SvIV(len_sv) >= 0)
-               len= (UV) SvIV(len_sv);
-            else {
-               SvREFCNT_dec(len_sv);
-               span->last_error= "Negative value or overflow while unpacking into UV";
-               XSRETURN_EMPTY;
-            }
-            SvREFCNT_dec(len_sv);
-         } else {
-            /* default format is 'w', base128 big-endian */
-            if (!secret_buffer_parse_uv_base128be(&p, &len)) {
-               span->last_error= p.error;
-               XSRETURN_EMPTY;
-            }
-         }
-         if (len > (size_t)(p.lim - p.pos)) {
-            span->last_error= "Length exceeds end of Span";
-            XSRETURN_EMPTY;
-         }
-         ofs= p.pos - (U8*) p.sbuf->data;
-         XPUSHs(secret_buffer_span_new_obj(p.sbuf, ofs, ofs + (size_t) len, 0));
-         p.pos += len;
-         if (count > 0) --count;
-      }
-      span->pos= p.pos - (U8*) p.sbuf->data;
-      span->last_error= NULL;
-
 SV*
 parse_asn1_der_length(self)
    SV *self
@@ -1539,24 +1432,41 @@ parse_asn1_der_length(self)
       RETVAL
 
 void
-unpack(self, fmt_sv)
+unpack(self, arg= NULL)
    SV *self
-   SV *fmt_sv
+   SV *arg
    ALIAS:
       unpack_to_array = 1
       parse_packed = 2
       parse_packed_to_array = 3
+      parse_lenprefixed = 6
    INIT:
       secret_buffer_span *span= secret_buffer_span_from_magic(self, SECRET_BUFFER_MAGIC_OR_DIE);
       secret_buffer_parse p;
       STRLEN fmt_len;
       AV *ret= newAV_mortal(); /* mortal ensures interrupted parse gets cleaned up */
-      const U8* fmt= (U8*) SvPVbyte(fmt_sv, fmt_len);
+      const char *fmt;
       /* treat an invalid span as a bug, rather than returning it to the user as last_error */
       if (!secret_buffer_parse_init_from_sv(&p, self))
          croak("%s", p.error);
+      if (ix == 6) {
+         /* parse_lenprefixed($count) is parse_packed("(w/a*)$count"),
+          * where the default count is 1 and -1 means until the end of the span. */
+         IV count= 1;
+         if (arg && SvOK(arg)) {
+            if (!looks_like_number(arg))
+               croak("Invalid count");
+            count= SvIV(arg);
+         }
+         if (count < -1)
+            croak("Invalid count");
+         arg= sv_2mortal(count < 0? newSVpvs("(w/a*)*") : newSVpvf("(w/a*)%" IVdf, count));
+      }
+      else if (!arg)
+         croak("Usage: $span->unpack($format)");
+      fmt= SvPVbyte(arg, fmt_len);
    PPCODE:
-      if (!sb_parse_unpack(&p, fmt, fmt_len, ret, 0, 64 /* recursion limit */)) {
+      if (!secret_buffer_parse_packed(&p, fmt, fmt_len, ret)) {
          /* false condition is basically 'EOF', meaning parse failed */
          span->last_error= p.error;
          if (ix & 1)

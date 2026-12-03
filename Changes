@@ -1,4 +1,17 @@
 Version 0.025 - unreleased
+  - New Span->unpack, unpack_to_array, parse_packed and parse_packed_to_array
+    decode integers and length-prefixed fields using perl's pack notation.
+    Bytes ('a') are returned as Spans, and lengths that run past the end of
+    the data are an error rather than being truncated.
+  - New append_pack writes the same formats, taking SecretBuffers, Spans or
+    plain values as arguments
+  - In these formats 'W' is the ASN.1 DER length (NOT perl's wide character)
+    and 'w<' is base128 little-endian
+  - append_lenprefixed now returns the buffer, for chaining
+  - C API: new secret_buffer_parse_packed and secret_buffer_append_pack
+  - Span->parse_lenprefixed($count) now fails if fewer than $count strings
+    are present, instead of returning the ones it found.  An empty span is
+    now a failure for the default count of 1.
   - Fix write_async and as_pipe when the write can't complete immediately:
     they hung, sent zeroes instead of the secret, and erased the source buffer
   - Fix AsyncResult->wait returning nothing when called after the write finished
@@ -19,7 +32,6 @@ Version 0.025 - unreleased
   - SecretBuffer and Span objects must be blessed hashrefs; using any other
     kind of reference as one now dies instead of corrupting memory
   - Span->encoding no longer accepts the internal-only encoding number 7
-  - Fix possible stack corruption unpacking 64-bit 'q'/'Q' on 32-bit perls
 
 Version 0.024 - 2026-05-05
   - New append_console_line features: timeout, state, utf8

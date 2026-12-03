@@ -530,7 +530,52 @@ C<< pack('w',...) >>.  In other words,
     $buf->append(pack("w", $len))->append($_);
   }
 
+This is shorthand for C<< $buf->append_pack('(w/a*)*', @byte_strings) >>, and returns C<$buf>.
+For other length encodings use L</append_pack>, like
+C<< $buf->append_pack('(N/a*)*', @byte_strings) >>.
 See L<Crypt::SecretBuffer::Span/parse_lenprefixed> for the decoding routine.
+
+=method append_pack
+
+  $buf->append_pack('C n/a* N', $type, $secret, $flags);
+  $buf->append_pack('W/a*', $der_contents);     # ASN.1 DER length, then contents
+  $buf->append_pack('(w</a*)*', @strings);       # base128 little-endian lengths
+
+Append bytes described by a perl C<pack> format, taking values from the arguments.  It uses
+the same codes as L<Crypt::SecretBuffer::Span/unpack>, so data written with a format can be
+read back with the same format.  Integers are plain perl numbers.  C<a> arguments may be a
+SecretBuffer, L<Span|Crypt::SecretBuffer::Span>, or plain scalar of bytes, and are copied
+without exposing the secret to perl.  Returns C<$buf>, for chaining.
+
+B<Note that C<W> is the ASN.1 DER length, not perl's wide character>, and C<w> accepts C<< < >>
+for base128 little-endian.  See L<Crypt::SecretBuffer::Span/unpack> for the list of codes.
+
+Differences from perl's C<pack>:
+
+=over
+
+=item *
+
+An integer which doesn't fit its type dies, instead of wrapping.  So does a length before C</>
+that doesn't fit, like a 300-byte string after C<C/>.
+
+=item *
+
+Leftover arguments die, as do missing ones.
+
+=item *
+
+Only C<a> may follow C</>.  C<*> on a group repeats it until the arguments run out, and
+C<x*> is not supported.
+
+=back
+
+As with perl, C<a5> pads with NUL bytes or truncates to exactly 5 bytes, and a bare C<a> means
+one byte, so you probably want C<a*>.
+
+An argument may be C<$buf> itself or a Span of it, which give the content of C<$buf> from before
+the call.  If anything dies, the buffer returns to its original length and the bytes that were
+written are wiped, though its capacity may have grown.
 
 =method append_base128be
 

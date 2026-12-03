@@ -210,6 +210,28 @@ extern bool secret_buffer_parse_uv_base128le(secret_buffer_parse *parse, UV *out
 extern void secret_buffer_append_uv_base128be(secret_buffer *buf, UV val);
 extern bool secret_buffer_parse_uv_base128be(secret_buffer_parse *parse, UV *out);
 
+/* Unpack values from the span described by 'parse' according to a subset of perl's pack
+ * notation, described in the documentation of Crypt::SecretBuffer::Span->unpack.
+ * Note that 'W' is the ASN.1 DER length (not perl's wide character) and 'w' accepts '<'.
+ * Integers are pushed onto 'dst' as IV/UV scalars (or Math::BigInt, for 64-bit values on a
+ * perl with 32-bit IV) and 'a' items are pushed as Crypt::SecretBuffer::Span objects, which
+ * requires parse->sbuf to be set.  'dst' must be a plain non-magical AV.
+ * On success, returns true and advances parse->pos.  If the data does not match the format,
+ * returns false, sets parse->error, and leaves parse->pos and 'dst' as they were.
+ * Croaks if the format is invalid.
+ */
+extern bool secret_buffer_parse_packed(secret_buffer_parse *parse, const char *fmt, size_t fmt_len, AV *dst);
+
+/* Append to 'buf' the bytes described by a pack format (same notation as above), taking
+ * values from 'args', which may be a pointer into the perl stack.  Integers are read from
+ * numeric scalars, and 'a' items from anything accepted by secret_buffer_SvPVbyte.
+ * That includes 'buf' itself or a Span of it, which give the content of 'buf' before the call.
+ * Croaks on any error, including values out of range for their type and missing or leftover
+ * arguments.  In that case 'buf' keeps its original length (though its capacity may have
+ * grown) and any bytes written before the error are wiped.
+ */
+extern void secret_buffer_append_pack(secret_buffer *buf, const char *fmt, size_t fmt_len, SV **args, size_t n_args);
+
 /* Overwrite a span of the buffer with the supplied bytes.  The buffer length is updated
  * to match.  Offset and length are unsigned, so they do not support the "negative from end of
  * buffer" convention common to Perl.
