@@ -534,7 +534,7 @@ subtest charset_codepoint_0x80 => sub {
 subtest clean_namespace => sub {
    my $ns= \%Crypt::SecretBuffer::Span::;
    my @public= qw(
-      append_to buf buffer can clone cmp consume_bom copy copy_to default_trim_regex encoding
+      append_to buf buffer bytes_needed can clone cmp consume_bom copy copy_to default_trim_regex encoding
       ends_with last_error len length lim ltrim memcmp new parse parse_asn1_der_length
       parse_base128be parse_base128le parse_lenprefixed parse_packed parse_packed_to_array pos
       rparse rtrim scan set_up_us_the_bom starts_with subspan trim unpack unpack_to_array

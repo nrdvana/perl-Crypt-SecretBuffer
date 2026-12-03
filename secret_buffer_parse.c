@@ -22,6 +22,16 @@ static bool sb_parse_match_str_U8(secret_buffer_parse *parse, const U8 *pattern,
 static bool sb_parse_match_str_I32(secret_buffer_parse *parse, const I32 *pattern, size_t pattern_len, int flags);
 static void get_encode_wrap_opts(pTHX_ size_t *wrap, const U8 **join, size_t *join_len);
 
+/* Every change to the 'error' of a parse struct goes through one of these, so that
+ * 'bytes_needed' always describes the current error.
+ *  SB_PARSE_ERROR:     a failure which more data can't fix
+ *  SB_PARSE_TRUNCATED: the span ended early; 'need' is the min additional bytes required
+ *  SB_PARSE_CLEAR_ERROR: no error
+ */
+#define SB_PARSE_ERROR(p, msg)           ((p)->error= (msg), (p)->bytes_needed= 0)
+#define SB_PARSE_TRUNCATED(p, msg, need) ((p)->error= (msg), (p)->bytes_needed= (size_t)(need))
+#define SB_PARSE_CLEAR_ERROR(p)          ((p)->error= NULL,  (p)->bytes_needed= 0)
+
 static bool parse_encoding(pTHX_ SV *sv, int *out) {
    int enc;
    if (looks_like_number(sv)) {
@@ -62,7 +72,7 @@ bool secret_buffer_parse_init(secret_buffer_parse *parse,
    Zero(parse, 1, secret_buffer_parse);
    // Sanity check this parse state vs. the buffer
    if (lim > buf->len || pos > lim) {
-      parse->error= pos > lim? "span starts beyond buffer" : "span ends beyond buffer";
+      SB_PARSE_ERROR(parse, pos > lim? "span starts beyond buffer" : "span ends beyond buffer");
       return false;
    }
    parse->pos= ((U8*) buf->data) + pos;
@@ -100,7 +110,7 @@ bool secret_buffer_parse_init_from_sv(secret_buffer_parse *parse, SV *sv) {
    }
    else {
       Zero(parse, 1, secret_buffer_parse);
-      parse->error= "Not a Span, SecretBuffer, or defined scalar";
+      SB_PARSE_ERROR(parse, "Not a Span, SecretBuffer, or defined scalar");
       return false;
    }
 }
@@ -311,13 +321,13 @@ static void get_encode_wrap_opts(pTHX_ size_t *wrap, const U8 **join, size_t *jo
  */
 bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *dst) {
    dTHX;
-   src->error= NULL;
-   dst->error= NULL;
+   SB_PARSE_CLEAR_ERROR(src);
+   SB_PARSE_CLEAR_ERROR(dst);
    // If the source and destination encodings are both bytes, use memcpy
    if (dst->encoding == src->encoding && src->encoding == 0) {
       size_t cnt= dst->lim - dst->pos;
       if (src->lim - src->pos != cnt) {
-         dst->error= "miscalculated buffer length";
+         SB_PARSE_ERROR(dst, "miscalculated buffer length");
          return false;
       }
       memcpy((U8*)dst->pos, src->pos, cnt);
@@ -337,14 +347,14 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
       while (src->pos < src->lim) {
          cp= sb_parse_next_codepoint(src);
          if (cp > 0xFF) {
-            dst->error= "byte out of range";
+            SB_PARSE_ERROR(dst, "byte out of range");
             return false;
          }
          if (!shift) {
             U8 *writable;
             if (wrap && line_pos && line_pos + 4 > wrap && join_len) {
                if (dst->pos + join_len > dst->lim) {
-                  dst->error= "miscalculated buffer length";
+                  SB_PARSE_ERROR(dst, "miscalculated buffer length");
                   return false;
                }
                memcpy((U8*)dst->pos, join, join_len);
@@ -353,7 +363,7 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
             }
             writable= (U8*) dst->pos;
             if (dst->pos + 4 > dst->lim) {
-               dst->error= "miscalculated buffer length";
+               SB_PARSE_ERROR(dst, "miscalculated buffer length");
                return false;
             }
             dst->pos += 4;
@@ -372,7 +382,7 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
          }
       }
       if (dst->pos + (shift < 16? 4 : 0) != dst->lim) {
-         dst->error= "miscalculated buffer length";
+         SB_PARSE_ERROR(dst, "miscalculated buffer length");
          return false;
       }
       // write leftover accumulated bits
@@ -380,7 +390,7 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
          U8 *writable;
          if (wrap && line_pos && line_pos + 4 > wrap && join_len) {
             if (dst->pos + join_len > dst->lim) {
-               dst->error= "miscalculated buffer length";
+               SB_PARSE_ERROR(dst, "miscalculated buffer length");
                return false;
             }
             memcpy((U8*)dst->pos, join, join_len);
@@ -389,7 +399,7 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
          }
          writable= (U8*) dst->pos;
          if (dst->pos + 4 > dst->lim) {
-            dst->error= "miscalculated buffer length";
+            SB_PARSE_ERROR(dst, "miscalculated buffer length");
             return false;
          }
          dst->pos += 4;
@@ -409,12 +419,12 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
          if (cp < 0)
             return false;
          if (cp > 0xFF) {
-            dst->error= "byte out of range";
+            SB_PARSE_ERROR(dst, "byte out of range");
             return false;
          }
          if (wrap && line_pos && line_pos + 2 > wrap && join_len) {
             if (dst->pos + join_len > dst->lim) {
-               dst->error= "miscalculated buffer length";
+               SB_PARSE_ERROR(dst, "miscalculated buffer length");
                return false;
             }
             memcpy((U8*)dst->pos, join, join_len);
@@ -422,7 +432,7 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
             line_pos= 0;
          }
          if (dst->pos + 2 > dst->lim) {
-            dst->error= "miscalculated buffer length";
+            SB_PARSE_ERROR(dst, "miscalculated buffer length");
             return false;
          }
          writable= (U8*) dst->pos;
@@ -442,7 +452,7 @@ bool secret_buffer_transcode(secret_buffer_parse *src, secret_buffer_parse_rw *d
             return false; // error is already set
       }
       if (dst->pos != dst->lim) {
-         dst->error= "miscalculated buffer length";
+         SB_PARSE_ERROR(dst, "miscalculated buffer length");
          return false;
       }
    }
@@ -471,7 +481,7 @@ secret_buffer_copy_to(secret_buffer_parse *src, SV *dst_sv, int encoding, bool a
          dst_sv= SvRV(dst_sv);
       // Refuse to overwrite any other kind of ref
       if (SvTYPE(dst_sv) > SVt_PVMG || SvROK(dst_sv)) {
-         src->error= "Can only copy_to scalars or scalar-refs";
+         SB_PARSE_ERROR(src, "Can only copy_to scalars or scalar-refs");
          return false;
       }
       // If the source encoding is a type of unicode, and the destination encoding is not
@@ -516,7 +526,7 @@ secret_buffer_copy_to(secret_buffer_parse *src, SV *dst_sv, int encoding, bool a
       dst.lim= dst.pos + need_bytes;
    }
    if (!secret_buffer_transcode(src, &dst)) {
-      if (!src->error) src->error= dst.error;
+      if (!src->error) SB_PARSE_ERROR(src, dst.error);
       return false;
    }
    /* update the lengths */
@@ -581,7 +591,7 @@ secret_buffer_parse_uv_asn1_der_length(secret_buffer_parse *parse, UV *out) {
    UV result;
 
    if (pos >= lim) {
-      parse->error = "unexpected end of buffer";
+      SB_PARSE_TRUNCATED(parse, "unexpected end of buffer", 1);
       return false;
    }
 
@@ -593,19 +603,19 @@ secret_buffer_parse_uv_asn1_der_length(secret_buffer_parse *parse, UV *out) {
       int n = result & 0x7F;
       /* 0x80 means indefinite length (BER/CER), forbidden in DER */
       if (n == 0) {
-         parse->error = "ASN.1 DER indefinite length not allowed";
+         SB_PARSE_ERROR(parse, "ASN.1 DER indefinite length not allowed");
          return false;
       }
       /* Number of octets should be smallest possible encoding, so if it is larger than size_t
        * don't even bother trying to decode it.
        */
       if (n > sizeof(UV)) {
-         parse->error = "ASN.1 DER length too large for perl UV";
+         SB_PARSE_ERROR(parse, "ASN.1 DER length too large for perl UV");
          return false;
       }
       /* ensure we have that many bytes */
       if ((size_t)(lim - pos) < (size_t)n) {
-         parse->error = "unexpected end of buffer";
+         SB_PARSE_TRUNCATED(parse, "unexpected end of buffer", n - (lim - pos));
          return false;
       }
       /* DER minimal encoding rules:
@@ -615,7 +625,7 @@ secret_buffer_parse_uv_asn1_der_length(secret_buffer_parse *parse, UV *out) {
       lim= pos + n;
       result= *pos++;
       if (!result) {
-         parse->error = "ASN.1 DER length has leading zero (non-minimal)";
+         SB_PARSE_ERROR(parse, "ASN.1 DER length has leading zero (non-minimal)");
          return false;
       }
       /* Parse remaining bytes of big-endian unsigned integer */
@@ -623,13 +633,13 @@ secret_buffer_parse_uv_asn1_der_length(secret_buffer_parse *parse, UV *out) {
          result= (result << 8) | *pos++;
       /* DER should not use 1-byte encoding if it would have fit in the initial byte */
       if (result < 0x80) {
-         parse->error = "ASN.1 DER length should use short form (non-minimal)";
+         SB_PARSE_ERROR(parse, "ASN.1 DER length should use short form (non-minimal)");
          return false;
       }
    }
    if (out) *out = result;
    parse->pos = pos;
-   parse->error = NULL;
+   SB_PARSE_CLEAR_ERROR(parse);
    return true;
 }
 
@@ -673,21 +683,21 @@ secret_buffer_parse_uv_base128le(secret_buffer_parse *parse, UV *out) {
    int shift= 7;
 
    if (pos >= lim) {
-      parse->error = "unexpected end of buffer";
+      SB_PARSE_TRUNCATED(parse, "unexpected end of buffer", 1);
       return false;
    }
    result= payload= *pos & 0x7F;
    /* Scan forward looking for the first byte without the continuation flag */
    while (*pos++ & 0x80) {
       if (pos >= lim) {
-         parse->error = "unexpected end of buffer";
+         SB_PARSE_TRUNCATED(parse, "unexpected end of buffer", 1);
          return false;
       }
       payload= *pos & 0x7F;
       if (shift > sizeof(UV)*8 - 7) {
          /* Do any of the bits overflow? Is the continuation flag set? */
          if (shift >= sizeof(UV)*8 || (payload >> (sizeof(UV)*8 - shift))) {
-            parse->error = "Base128-LE value overflows perl UV";
+            SB_PARSE_ERROR(parse, "Base128-LE value overflows perl UV");
             return false;
          }
       }
@@ -696,12 +706,12 @@ secret_buffer_parse_uv_base128le(secret_buffer_parse *parse, UV *out) {
    }
    /* check if the high bits were all zero, meaning an unnecessary byte was encoded */
    if (!payload && result != 0) {
-      parse->error = "Over-long encoding of Base128-LE";
+      SB_PARSE_ERROR(parse, "Over-long encoding of Base128-LE");
       return false;
    }
    if (out) *out = result;
    parse->pos = pos;
-   parse->error = NULL;
+   SB_PARSE_CLEAR_ERROR(parse);
    return true;
 }
 
@@ -742,30 +752,30 @@ secret_buffer_parse_uv_base128be(secret_buffer_parse *parse, UV *out) {
    UV result= 0;
 
    if (pos >= lim) {
-      parse->error = "unexpected end of buffer";
+      SB_PARSE_TRUNCATED(parse, "unexpected end of buffer", 1);
       return false;
    }
    /* high-bit payload == 0 with continue bit set is an error. */
    if (*pos == 0x80) {
-      parse->error = "Over-long encoding of Base128-BE";
+      SB_PARSE_ERROR(parse, "Over-long encoding of Base128-BE");
       return false;
    }
    result= *pos & 0x7F;
    while (*pos++ & 0x80) {
       /* Will existing bits overflow UV when shifted? */
       if (result >> (sizeof(UV)*8 - 7)) {
-         parse->error = "Base128-BE value overflows perl UV";
+         SB_PARSE_ERROR(parse, "Base128-BE value overflows perl UV");
          return false;
       }
       if (pos >= lim) {
-         parse->error = "unexpected end of buffer";
+         SB_PARSE_TRUNCATED(parse, "unexpected end of buffer", 1);
          return false;
       }
       result= (result << 7) | (*pos & 0x7F);
    }
    if (out) *out = result;
    parse->pos = pos;
-   parse->error = NULL;
+   SB_PARSE_CLEAR_ERROR(parse);
    return true;
 }
 
@@ -923,14 +933,16 @@ int sb_parse_codepointcmp(secret_buffer_parse *lhs, secret_buffer_parse *rhs) {
 static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
    const U8 *pos= parse->pos, *lim= parse->lim;
    int cp, encoding= parse->encoding;
-   #define SB_RETURN_ERROR(msg) { parse->error= msg; return -1; }
+   int need= 0; /* bytes missing from an incomplete character */
+   #define SB_RETURN_ERROR(msg) { SB_PARSE_ERROR(parse, msg); return -1; }
+   #define SB_RETURN_TRUNCATED(msg, need) { SB_PARSE_TRUNCATED(parse, msg, need); return -1; }
 
    if (encoding == SECRET_BUFFER_ENCODING_ASCII
     || encoding == SECRET_BUFFER_ENCODING_ISO8859_1
     || encoding == SECRET_BUFFER_ENCODING_UTF8
    ) {
       if (lim - pos < 1)
-         SB_RETURN_ERROR("end of span")
+         SB_RETURN_TRUNCATED("end of span", 1)
       cp= *pos++;
       if (cp >= 0x80 && encoding == SECRET_BUFFER_ENCODING_ASCII)
          SB_RETURN_ERROR("not 7-bit ASCII")
@@ -938,7 +950,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
          int min_cp= 0;
          switch ((cp >> 3) & 0xF) {
          case 14:                          // 0b1[1110]yyy
-            {  if (lim - pos < 3) goto incomplete;
+            {  if (lim - pos < 3) { need= 3 - (int)(lim - pos); goto incomplete; }
                min_cp= 0x10000;
                cp &= 0x07;
             }
@@ -946,7 +958,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
             cp= (cp << 6) | (*pos++ & 0x3F);
             if (0)
          case 12: case 13:                 // 0b1[110x]yyy
-            {  if (lim - pos < 2) goto incomplete;
+            {  if (lim - pos < 2) { need= 2 - (int)(lim - pos); goto incomplete; }
                min_cp= 0x800;
                cp &= 0x0F;
             }
@@ -954,7 +966,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
             cp= (cp << 6) | (*pos++ & 0x3F);
             if (0)
          case 8: case 9: case 10: case 11: // 0b1[10xx]yyy
-            {  if (lim - pos < 1) goto incomplete;
+            {  if (lim - pos < 1) { need= 1 - (int)(lim - pos); goto incomplete; }
                min_cp= 0x80;
                cp &= 0x1F;
             }
@@ -963,7 +975,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
             break;
          default:
             invalid:    SB_RETURN_ERROR("invalid UTF8 encoding")
-            incomplete: SB_RETURN_ERROR("incomplete UTF8 encoding")
+            incomplete: SB_RETURN_TRUNCATED("incomplete UTF8 encoding", need)
          }
          if (cp < min_cp)
             SB_RETURN_ERROR("overlong encoding of UTF8 character")
@@ -977,12 +989,12 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
    ) {
       int low= encoding == SECRET_BUFFER_ENCODING_UTF16LE? 0 : 1;
       if (lim - pos < 2)
-         SB_RETURN_ERROR("end of span")
+         SB_RETURN_TRUNCATED("end of span", 2 - (lim - pos))
       cp= pos[low] | ((int)pos[low^1] << 8);
       pos += 2;
       if (cp >= 0xD800 && cp <= 0xDFFF) {
          if (lim - pos < 2)
-            SB_RETURN_ERROR("incomplete UTF16 character")
+            SB_RETURN_TRUNCATED("incomplete UTF16 character", 2 - (lim - pos))
          int w2= pos[low] | ((int)pos[low^1] << 8);
          pos += 2;
          if (w2 < 0xDC00 || w2 > 0xDFFF)
@@ -995,7 +1007,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
       while (pos < lim && isspace(*pos))
          pos++;
       if (lim - pos < 2)
-         SB_RETURN_ERROR("end of span")
+         SB_RETURN_TRUNCATED("end of span", 2 - (lim - pos))
       int high= *pos++ - '0';
       int low= *pos++ - '0';
       if (low >= ('a'-'0')) low -= ('a'-'0'-10);
@@ -1026,7 +1038,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
       }
       if (pos >= lim) {
          parse->pos_bit= 0;
-         SB_RETURN_ERROR("end of span")
+         SB_RETURN_TRUNCATED("end of span", 1)
       }
       if (base64_decode_table[*pos] < 0)
          SB_RETURN_ERROR("invalid base64 character");
@@ -1053,7 +1065,7 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
    }
    else if (encoding == SECRET_BUFFER_ENCODING_I32) {
       if (lim - pos < 4)
-         SB_RETURN_ERROR("end of span");
+         SB_RETURN_TRUNCATED("end of span", 4 - (lim - pos));
       cp= *(I32*)pos;
       pos+= 4;
    }
@@ -1061,13 +1073,15 @@ static int sb_parse_next_codepoint(secret_buffer_parse *parse) {
    parse->pos= pos;
    return cp;
    #undef SB_RETURN_ERROR
+   #undef SB_RETURN_TRUNCATED
 }
 
 static int sb_parse_prev_codepoint(secret_buffer_parse *parse) {
    const U8 *pos= parse->pos, *lim= parse->lim;
    int encoding= parse->encoding;
    int cp;
-   #define SB_RETURN_ERROR(msg) { parse->error= msg; return -1; }
+   #define SB_RETURN_ERROR(msg) { SB_PARSE_ERROR(parse, msg); return -1; }
+   #define SB_RETURN_TRUNCATED(msg, need) { SB_PARSE_TRUNCATED(parse, msg, need); return -1; }
 
    if (encoding == SECRET_BUFFER_ENCODING_ASCII
     || encoding == SECRET_BUFFER_ENCODING_ISO8859_1
@@ -1090,7 +1104,7 @@ static int sb_parse_prev_codepoint(secret_buffer_parse *parse) {
          if (parse->pos != parse->lim) {// consumed all characters we gave it?
             parse->pos= pos; // restore original pos
             if (cp >= 0) // had a valid char, but extra 0x80 bytes
-               parse->error= "invalid UTF8 character";
+               SB_PARSE_ERROR(parse, "invalid UTF8 character");
             // else use the error message from next_codepoint
             return -1;
          }
@@ -1210,7 +1224,7 @@ static int sizeof_codepoint_encoding(int codepoint, int encoding) {
 }
 
 static bool sb_parse_encode_codepoint(secret_buffer_parse_rw *dst, int codepoint) {
-   #define SB_RETURN_ERROR(msg) { dst->error= msg; return false; }
+   #define SB_RETURN_ERROR(msg) { SB_PARSE_ERROR(dst, msg); return false; }
    int encoding= dst->encoding, n;
    U8 *dst_pos= dst->pos;
    // codepoints above 0x10FFFF are illegal
@@ -1445,7 +1459,7 @@ static bool sb_unpack_int(pTHX_ secret_buffer_parse *p, const sb_pack_item *it, 
       return true;
    }
    if ((size_t)(p->lim - p->pos) < (size_t) it->n_bytes) {
-      p->error= "End of span";
+      SB_PARSE_TRUNCATED(p, "End of span", it->n_bytes - (p->lim - p->pos));
       return false;
    }
    switch (it->n_bytes) {
@@ -1557,12 +1571,12 @@ static bool sb_parse_unpack(secret_buffer_parse *p, const U8 *fmt, size_t fmt_le
             count= (UV) SvIV(count_sv);
          else {
             SvREFCNT_dec(count_sv);
-            p->error= "Negative value or overflow in length before '/'";
+            SB_PARSE_ERROR(p, "Negative value or overflow in length before '/'");
             return false;
          }
          SvREFCNT_dec(count_sv);
          if ((UV)(size_t) count != count) {
-            p->error= "Length before '/' does not fit in size_t";
+            SB_PARSE_ERROR(p, "Length before '/' does not fit in size_t");
             return false;
          }
          next.star= false;
@@ -1602,7 +1616,7 @@ static bool sb_unpack_item(pTHX_ secret_buffer_parse *p, const sb_pack_item *it,
    case 'x':
       n= it->star? (size_t)(p->lim - p->pos) : it->count;
       if (n > (size_t)(p->lim - p->pos)) {
-         p->error= "End of span";
+         SB_PARSE_TRUNCATED(p, "End of span", n - (size_t)(p->lim - p->pos));
          return false;
       }
       p->pos += n;
@@ -1613,7 +1627,7 @@ static bool sb_unpack_item(pTHX_ secret_buffer_parse *p, const sb_pack_item *it,
          croak("'a' in an unpack format requires a SecretBuffer or Span");
       n= it->star? (size_t)(p->lim - p->pos) : it->count;
       if (n > (size_t)(p->lim - p->pos)) {
-         p->error= "Length exceeds end of Span";
+         SB_PARSE_TRUNCATED(p, "Length exceeds end of Span", n - (size_t)(p->lim - p->pos));
          return false;
       }
       ofs= p->pos - (const U8*) p->sbuf->data;
@@ -1841,8 +1855,10 @@ bool secret_buffer_parse_packed(secret_buffer_parse *parse, const char *fmt, siz
    dTHX;
    const U8 *orig_pos= parse->pos;
    SSize_t orig_fill= av_len(dst);
-   if (sb_parse_unpack(parse, (const U8*) fmt, fmt_len, dst, 0, 64 /* recursion limit */))
+   if (sb_parse_unpack(parse, (const U8*) fmt, fmt_len, dst, 0, 64 /* recursion limit */)) {
+      SB_PARSE_CLEAR_ERROR(parse);
       return true;
+   }
    parse->pos= orig_pos;
    av_fill(dst, orig_fill); /* frees the partial results */
    return false;

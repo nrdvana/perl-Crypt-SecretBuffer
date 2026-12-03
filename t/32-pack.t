@@ -219,4 +219,58 @@ subtest append_pack_errors => sub {
    is( packed('C0 a0', 'x'), '', 'zero counts are allowed' );
 };
 
+# After a failure caused by the end of the span, bytes_needed is the minimum additional bytes
+subtest bytes_needed => sub {
+   my @tests= (
+      # method,             args,          data,                 bytes_needed
+      [ parse_packed       => [ 'N' ],     "\0",                 3, 'partial integer' ],
+      [ parse_packed       => [ 'N/a*' ],  "",                   4, 'missing length' ],
+      [ parse_packed       => [ 'C/a*' ],  "\x05abc",            2, 'partial body' ],
+      [ parse_packed       => [ 'a8' ],    "abc",                5, 'fixed-length bytes' ],
+      [ parse_packed       => [ 'x4' ],    "a",                  3, 'skipped bytes' ],
+      [ parse_packed       => [ 'w' ],     "\x81",               1, 'partial base128be' ],
+      [ parse_packed       => [ 'w<' ],    "\x81",               1, 'partial base128le' ],
+      [ parse_packed       => [ 'W' ],     "\x83\x01",           2, 'partial DER length' ],
+      [ parse_packed       => [ 'W/a*' ],  "\x82\x01\x00abc",  253, 'partial DER body' ],
+      [ parse_packed       => [ '(n/a*)2' ], "\0\1a\0\3b",       2, 'second of two records' ],
+      [ parse_packed       => [ 'q</a*' ], "\xFF" x 8,           0, 'negative length is not truncation' ],
+      [ parse_packed       => [ 'w' ],     "\x80\x01",           0, 'over-long base128 is not truncation' ],
+      [ parse_lenprefixed  => [ 2 ],       "\x01a\x05bc",        3, 'parse_lenprefixed' ],
+      [ parse_base128be    => [],          "\x81\x82",           1, 'parse_base128be' ],
+      [ parse_base128le    => [],          "",                   1, 'parse_base128le on empty span' ],
+      [ parse_asn1_der_length => [],       "\x84\x01",           3, 'parse_asn1_der_length' ],
+      [ parse_asn1_der_length => [],       "\x80",               0, 'indefinite DER length is not truncation' ],
+   );
+   for (@tests) {
+      my ($method, $args, $data, $need, $name)= @$_;
+      my $span= secret($data)->span;
+      my @ret= grep defined, $span->$method(@$args);
+      is( \@ret, [], "$name: fails" );
+      ok( defined $span->last_error, "$name: last_error set" );
+      is( $span->bytes_needed, $need, "$name: bytes_needed" );
+   }
+
+   # cleared along with last_error
+   my $span= secret("\0\0")->span;
+   $span->parse_packed('N');
+   is( $span->bytes_needed, 2, 'set by failure' );
+   is( [ $span->parse_packed('n') ], [ 0 ], 'then a success' );
+   is( [ $span->last_error, $span->bytes_needed ], [ undef, 0 ], 'clears both' );
+
+   # read a message in pieces, asking for only what is needed
+   my $stream= pack('C N/a*', 7, 'x' x 1000) . 'next message';
+   my $buf= secret;
+   my @reads;
+   $span= $buf->span;
+   my @msg;
+   until (@msg= $span->parse_packed('C N/a*')) {
+      my $n= $span->bytes_needed or die $span->last_error;
+      push @reads, $n;
+      $buf->append(substr($stream, $buf->length, $n));
+      $span->lim($buf->length);
+   }
+   is( \@reads, [ 1, 4, 1000 ], 'requested exactly the bytes of the message' );
+   is( [ $msg[0], bytes_of($msg[1]) ], [ 7, 'x' x 1000 ], 'message decoded' );
+};
+
 done_testing;

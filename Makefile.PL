@@ -83,12 +83,17 @@ $dep->add_typemaps('typemap');
 $dep->save_config('InstallFiles.pm');
 
 sub MY::postamble {
+   # SecretBuffer.xs #includes the other .c files, so MakeMaker doesn't know that the object
+   # needs rebuilt when one of them (or a header) changes.
+   my @included= sort grep $_ ne 'SecretBuffer.c', <*.c>, <*.h>;
    return <<LITERAL;
 
 SecretBufferManualLinkage.h: SecretBuffer.h
 \t\$(PERL) build-manual-linkage-header.pl < SecretBuffer.h > SecretBufferManualLinkage.h
 
 SecretBuffer.c: SecretBufferManualLinkage.h
+
+SecretBuffer\$(OBJ_EXT): SecretBufferManualLinkage.h @included
 
 LITERAL
 }

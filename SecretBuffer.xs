@@ -36,7 +36,14 @@ typedef struct secret_buffer_span {
    size_t pos, lim;
    int encoding;
    const char *last_error;
+   size_t bytes_needed; /* copied from secret_buffer_parse along with last_error */
 } secret_buffer_span;
+
+/* The error of a Span is always set or cleared together with bytes_needed */
+#define SB_SPAN_SET_ERROR(span, parse) \
+   ((span)->last_error= (parse)->error, (span)->bytes_needed= (parse)->bytes_needed)
+#define SB_SPAN_CLEAR_ERROR(span) \
+   ((span)->last_error= NULL, (span)->bytes_needed= 0)
 
 /* struct used for making lists of byte ranges prior to copying things */
 typedef struct secret_buffer_byte_range {
@@ -1288,6 +1295,14 @@ last_error(span)
    OUTPUT:
       RETVAL
 
+UV
+bytes_needed(span)
+   secret_buffer_span *span
+   CODE:
+      RETVAL= span->bytes_needed;
+   OUTPUT:
+      RETVAL
+
 void
 set_up_us_the_bom(self)
    SV *self
@@ -1422,10 +1437,10 @@ parse_asn1_der_length(self)
       if (success) {
          /* advance the span position */
          span->pos= p.pos - (U8*) p.sbuf->data;
-         span->last_error= NULL;
+         SB_SPAN_CLEAR_ERROR(span);
          RETVAL= newSVuv(val_out);
       } else {
-         span->last_error= p.error;
+         SB_SPAN_SET_ERROR(span, &p);
          RETVAL= &PL_sv_undef;
       }
    OUTPUT:
@@ -1468,7 +1483,7 @@ unpack(self, arg= NULL)
    PPCODE:
       if (!secret_buffer_parse_packed(&p, fmt, fmt_len, ret)) {
          /* false condition is basically 'EOF', meaning parse failed */
-         span->last_error= p.error;
+         SB_SPAN_SET_ERROR(span, &p);
          if (ix & 1)
             XSRETURN_UNDEF;
          XSRETURN(0);
@@ -1476,7 +1491,7 @@ unpack(self, arg= NULL)
       /* If called as 'parse_packed', consume the bytes of the Span */
       if (ix & 2) {
          span->pos= p.pos - (const U8*) p.sbuf->data;
-         span->last_error= NULL;
+         SB_SPAN_CLEAR_ERROR(span);
       }
       if (ix & 1) {
          /* The "to_array" variants need to push an AV ref onto the stack. AV was mortal,

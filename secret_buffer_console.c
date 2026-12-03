@@ -325,6 +325,7 @@ sb_append_console_char(pTHX_ sb_console_state *state, secret_buffer *dest) {
       out.pos = (U8 *) dest->data + old_len;
       out.lim = out.pos + need;
       out.error = NULL;
+      out.bytes_needed = 0;
       out.encoding = SECRET_BUFFER_ENCODING_UTF8;
       out.pos_bit = out.lim_bit = 0;
       out.sbuf = dest;

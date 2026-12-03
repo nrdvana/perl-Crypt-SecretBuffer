@@ -61,10 +61,23 @@ extern bool secret_buffer_charset_test_codepoint(const secret_buffer_charset *cs
  * secret_buffers or on spans within one, or even a span within a perl SV.
  * Crypt::SecretBuffer::Span does not have a public struct for now, but can be
  * used to initialize a parse struct using secret_buffer_parse_init_from_sv.
+ *
+ * When a parse function fails, it sets 'error' to a static message.  If it failed because
+ * the span ended before the item being parsed was complete, it also sets 'bytes_needed' to
+ * the minimum number of additional bytes which must follow 'lim' before that item could
+ * succeed.  This is a lower bound, since whatever follows that item is not yet known.
+ * For every other kind of failure 'bytes_needed' is 0, meaning more data will not help.
+ * Whenever 'error' is cleared, 'bytes_needed' is reset to 0.
+ *
+ * 'bytes_needed' was added in version 0.025, which changed the size and layout of both
+ * structs.  C code compiled against an earlier SecretBuffer.h must be recompiled, and code
+ * which fills in a struct field-by-field (rather than calling secret_buffer_parse_init or
+ * zeroing it first) must also initialize the new field.
  */
 typedef struct {
    const U8 *pos, *lim;
    const char *error;
+   size_t bytes_needed;
    int encoding;
    U8 pos_bit, lim_bit;
    secret_buffer *sbuf; /* may be NULL when referencing a span from a plain PV */
@@ -74,6 +87,7 @@ typedef struct {
 typedef struct {
    U8 *pos, *lim;
    const char *error;
+   size_t bytes_needed;
    int encoding;
    U8 pos_bit, lim_bit;
    secret_buffer *sbuf; /* may be NULL when referencing a span from a plain PV */

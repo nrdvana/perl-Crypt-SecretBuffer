@@ -118,10 +118,15 @@ const char *secret_buffer_SvPVbyte(SV *thing, STRLEN *len_out) {
    // The string is not NUL-terminated, so the user must use this value
    if (!len_out)
       croak("len_out is required");
+   /* Values like substr() results and tied scalars are not defined until fetched */
+   if (thing)
+      SvGETMAGIC(thing);
    // if it is a ref to something that isn't an object (like a scalar-ref)
    // then load from that instead.
-   if (thing && SvROK(thing) && !sv_isobject(thing))
+   if (thing && SvROK(thing) && !sv_isobject(thing)) {
       thing= SvRV(thing);
+      SvGETMAGIC(thing);
+   }
    // NULL or undef represent an empty string
    if (!thing || !SvOK(thing)) {
       *len_out= 0;

@@ -122,6 +122,24 @@ See L<Crypt::SecretBuffer/Character Encodings>.
 Some parse functions return C<undef> on failure and set this attribute to something more
 informative.  Only check this attribute after one of those parse functions has failed.
 
+=attribute bytes_needed
+
+Read-only.  When L</parse_packed>, L</parse_lenprefixed>, or one of the integer parse methods
+fails because the span ended too soon, this is the minimum number of additional bytes that
+must be added to the end of the span before it could succeed.  It is a lower bound: the
+parser only knows what the item it stopped on requires, not what follows it.  It is C<0> if
+the failure was not caused by the end of the span (so more data will not help), and is reset
+to C<0> whenever L</last_error> is cleared.
+
+  # read a C<N/a*> message from a stream, reading no more than required
+  my $span= $buf->span;
+  my $msg;
+  until (($msg)= $span->parse_packed('N/a*')) {
+    my $n= $span->bytes_needed or die $span->last_error;
+    $buf->append_sysread($fh, $n) or die "EOF";
+    $span->lim($buf->length);
+  }
+
 =method parse
 
   $span= $span->parse($pattern);
@@ -229,7 +247,8 @@ C<parse_packed_to_array> advance L</pos> past the bytes they decoded, but only i
 format succeeded.
 
 If the span does not hold the data the format describes, these return an empty list (or
-C<undef> for the C<_to_array> variants), set L</last_error>, and leave L</pos> unchanged.
+C<undef> for the C<_to_array> variants), set L</last_error> and L</bytes_needed>, and leave L</pos>
+unchanged.
 They die if the C<$format> is invalid or unsupported.
 
 =over
