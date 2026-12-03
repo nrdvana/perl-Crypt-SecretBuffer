@@ -26,7 +26,8 @@ static bool parse_encoding(pTHX_ SV *sv, int *out) {
    int enc;
    if (looks_like_number(sv)) {
       IV i= SvIV(sv);
-      if (i < 0 || i > SECRET_BUFFER_ENCODING_MAX)
+      /* ENCODING_I32 is only for internal use */
+      if (i < 0 || i > SECRET_BUFFER_ENCODING_MAX || i == SECRET_BUFFER_ENCODING_I32)
          return false;
       enc= (int) i;
    } else {
@@ -78,7 +79,7 @@ bool secret_buffer_parse_init_from_sv(secret_buffer_parse *parse, SV *sv) {
    secret_buffer *sb;
    secret_buffer_span *span;
    /* Is the sv a Span object? */
-   if ((span= secret_buffer_span_from_magic(sv, 0)) && SvTYPE(SvRV(sv)) == SVt_PVHV) {
+   if ((span= secret_buffer_span_from_magic(sv, 0))) {
       SV **sb_sv= hv_fetchs((HV*)SvRV(sv), "buf", 1);
       sb= secret_buffer_from_magic(*sb_sv, SECRET_BUFFER_MAGIC_OR_DIE);
       return secret_buffer_parse_init(parse, sb, span->pos, span->lim, span->encoding);
@@ -1454,7 +1455,7 @@ static bool sb_parse_unpack(secret_buffer_parse *p, const U8 *fmt, size_t fmt_le
                      val= newSViv((IV)x);
                   else {
                      /* automatically use BigInt instead of croaking if Q isn't supported by perl */
-                     dSP;
+                     SV **sp;
                      SV *hex;
                      int count;
                      bool negative= false;
@@ -1468,6 +1469,8 @@ static bool sb_parse_unpack(secret_buffer_parse *p, const U8 *fmt, size_t fmt_le
                         (unsigned long)((x >> 32) & 0xFFFFFFFFul),
                         (unsigned long)(x & 0xFFFFFFFFul)));
                      load_module(PERL_LOADMOD_NOIMPORT, newSVpvs("Math::BigInt"), NULL, NULL);
+                     /* load_module can run perl code, so fetch the stack pointer afterward */
+                     SPAGAIN;
                      ENTER;
                      SAVETMPS;
 

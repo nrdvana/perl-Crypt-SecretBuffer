@@ -1,3 +1,26 @@
+Version 0.025 - unreleased
+  - Fix write_async and as_pipe when the write can't complete immediately:
+    they hung, sent zeroes instead of the secret, and erased the source buffer
+  - Fix AsyncResult->wait returning nothing when called after the write finished
+  - Fix use-after-free when the scalar given to unmask_to outlives its buffer
+  - Fix append, assign, splice, substr and append_lenprefixed when an argument
+    is the same buffer (or a Span of it)
+  - Fix Span->len and Span->length setters, which always died with "BUG"
+  - Fix stale results when a variable holding a regex is assigned a different
+    regex (the charset was cached on the variable instead of the regex)
+  - Fix memcmp ordering of bytes 0x80..0xFF (now unsigned, like C memcmp)
+  - Fix crash in new()/secret() when an attribute method grows Perl's stack
+  - Fix crashes using SecretBuffers, Spans or regex charsets in a new ithread
+  - Fix file descriptor leak in append_random on systems without getrandom()
+  - Fix memory leak of every ConsoleState object
+  - Fix ConsoleState->line_input(1) disabling Ctrl-C (ISIG) on POSIX
+  - ConsoleState->new now restores echo if setting line_input fails
+  - Fix codepoint U+0080 not matching regex charsets like [[:cntrl:]]
+  - SecretBuffer and Span objects must be blessed hashrefs; using any other
+    kind of reference as one now dies instead of corrupting memory
+  - Span->encoding no longer accepts the internal-only encoding number 7
+  - Fix possible stack corruption unpacking 64-bit 'q'/'Q' on 32-bit perls
+
 Version 0.024 - 2026-05-05
   - New append_console_line features: timeout, state, utf8
   - buf->len is now available as an alias for buf->length

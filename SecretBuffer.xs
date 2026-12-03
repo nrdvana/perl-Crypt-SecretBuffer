@@ -248,7 +248,9 @@ void* secret_buffer_X_from_magic(pTHX_ SV *obj, int flags,
 
    if (flags & SECRET_BUFFER_MAGIC_AUTOCREATE && auto_ctor) {
       void *data= auto_ctor(aTHX_ sv);
-      magic = sv_magicext(sv, NULL, PERL_MAGIC_ext, mg_vtbl, (const char*) data, 0);
+      /* Passing the owner as mg_obj does not add a refcount, but lets a 'dup' callback
+       * find the cloned owner via mg->mg_obj */
+      magic = sv_magicext(sv, sv, PERL_MAGIC_ext, mg_vtbl, (const char*) data, 0);
 #ifdef USE_ITHREADS
       magic->mg_flags |= MGf_DUP;
 #endif
@@ -280,8 +282,17 @@ int secret_buffer_magic_free(pTHX_ SV *sv, MAGIC *mg) {
    secret_buffer *buf= (secret_buffer*) mg->mg_ptr;
    if (buf) {
       secret_buffer_realloc(buf, 0);
-      if (buf->stringify_sv)
+      if (buf->stringify_sv) {
+         /* The stringify SV might outlive the buffer if perl code holds a reference to it,
+          * so detach it from the buffer and leave it as an empty string. */
+         MAGIC *smg= mg_findext(buf->stringify_sv, PERL_MAGIC_ext, &secret_buffer_stringify_magic_vtbl);
+         if (smg)
+            smg->mg_ptr= NULL;
+         SvPVX(buf->stringify_sv)= (char*) "";
+         SvCUR(buf->stringify_sv)= 0;
          sv_2mortal(buf->stringify_sv);
+         buf->stringify_sv= NULL;
+      }
       Safefree(mg->mg_ptr);
       mg->mg_ptr = NULL;
    }
@@ -293,6 +304,7 @@ int secret_buffer_magic_dup(pTHX_ MAGIC *mg, CLONE_PARAMS *param) {
    secret_buffer *clone, *orig = (secret_buffer *)mg->mg_ptr;
    PERL_UNUSED_VAR(param);
    Newxz(clone, 1, secret_buffer);
+   /* mg_obj is the owner, already mapped to the new interpreter's copy */
    clone->wrapper= mg->mg_obj;
    mg->mg_ptr = (char *)clone;
    secret_buffer_realloc(clone, orig->capacity);
@@ -313,8 +325,8 @@ typedef secret_buffer  *maybe_secret_buffer;
 
 int secret_buffer_stringify_magic_get(pTHX_ SV *sv, MAGIC *mg) {
    secret_buffer *buf= (secret_buffer *)mg->mg_ptr;
-   assert(buf->stringify_sv == sv);
-   if (buf->data) {
+   /* buf is NULL if the SecretBuffer was freed while this SV was still referenced */
+   if (buf && buf->data) {
       /* Perl SvPV requires there to be a NUL byte beyond the reported length of the SV */
       if (buf->capacity <= buf->len) {
          secret_buffer_alloc_at_least(buf, buf->len+1);
@@ -523,7 +535,9 @@ new(...)
             }
          }
       }
-      PUSHs(buf_ref);
+      /* call_method may have reallocated the stack, making SP and MARK stale */
+      SP= PL_stack_base + ax - 1;
+      XPUSHs(buf_ref); /* XPUSHs because items can be 0 */
 
 void
 append(buf, ...)
@@ -544,6 +558,8 @@ append(buf, ...)
          ranges[i].ptr= (const U8*) secret_buffer_SvPVbyte(ST(i+1), &ranges[i].len);
          len_sum += ranges[i].len;
       }
+      /* copy out any arguments that refer to this buffer, before it changes */
+      sb_unalias_ranges(aTHX_ buf, ranges, items-1);
       secret_buffer_set_len(buf, from_ofs + len_sum);
       write_pos= (U8*)buf->data + from_ofs;
       for (i= 0; i < items-1; i++) {
@@ -711,7 +727,7 @@ substr(buf, ofs_iv, count_sv=NULL, replacement=NULL)
             Copy(sub_start, sub_buf->data, count, unsigned char);
             sub_buf->len= count;
          }
-         /* inherit the stringify_mask */
+         /* inherit the stringify_mask (buf objects are always hashes) */
          el= hv_fetchs((HV*) SvRV(ST(0)), "stringify_mask", 0);
          if (el && *el)
             /* we know the hv isn't tied because we just created it, so no need to check success */
@@ -755,24 +771,28 @@ append_lenprefixed(buf, ...)
    INIT:
       size_t bytes_needed= 0;
       IV i;
-   PPCODE:
-      /* Add up all the lengths and over-estimate 9 bytes for each length specifier */
-      for (i= 1; i < items; i++) {
-         STRLEN len;
-         secret_buffer_SvPVbyte(ST(i), &len);
-         bytes_needed += 9 + len;
+      secret_buffer_byte_range stack_ranges[16], *ranges= stack_ranges;
+      if ((items-1) > 16) {
+         Newx(ranges, (items-1), secret_buffer_byte_range);
+         SAVEFREEPV(ranges);
       }
+   PPCODE:
+      /* Add up all the lengths and over-estimate 10 bytes (64 bits / 7) for each length */
+      for (i= 1; i < items; i++) {
+         ranges[i-1].ptr= (const U8*) secret_buffer_SvPVbyte(ST(i), &ranges[i-1].len);
+         bytes_needed += 10 + ranges[i-1].len;
+      }
+      /* copy out any arguments that refer to this buffer, before it changes */
+      sb_unalias_ranges(aTHX_ buf, ranges, items-1);
       /* ensure space with one reallocation */
       secret_buffer_alloc_at_least(buf, buf->len + bytes_needed);
       /* append each length and span to the buffer */
-      for (i= 1; i < items; i++) {
-         STRLEN len;
+      for (i= 0; i < items-1; i++) {
          size_t buf_pos;
-         const char *data= secret_buffer_SvPVbyte(ST(i), &len);
-         secret_buffer_append_uv_base128be(buf, len);
+         secret_buffer_append_uv_base128be(buf, ranges[i].len);
          buf_pos= buf->len;
-         secret_buffer_set_len(buf, buf_pos + len);
-         memcpy(buf->data + buf_pos, data, len);
+         secret_buffer_set_len(buf, buf_pos + ranges[i].len);
+         memcpy(buf->data + buf_pos, ranges[i].ptr, ranges[i].len);
       }
 
 IV
@@ -792,10 +812,12 @@ memcmp(lhs, rhs, reverse=false)
       /* constant-time loop */
       {
          volatile int ret= 0;
-         int i, common_len= lhs_len < rhs_len? lhs_len : rhs_len;
+         size_t i, common_len= lhs_len < rhs_len? lhs_len : rhs_len;
+         const U8 *lhs_u8= (const U8*) lhs_buf, *rhs_u8= (const U8*) rhs_buf;
+         /* compare as unsigned bytes, like C memcmp */
          for (i = 0; i < common_len; i++)
-            if (lhs_buf[i] != rhs_buf[i] && !ret)
-               ret= lhs_buf[i] < rhs_buf[i]? -1 : 1;
+            if (lhs_u8[i] != rhs_u8[i] && !ret)
+               ret= lhs_u8[i] < rhs_u8[i]? -1 : 1;
          if (ret == 0 && lhs_len != rhs_len)
             ret= lhs_len < rhs_len? -1 : 1;
          RETVAL= ret;
@@ -1063,8 +1085,12 @@ new(pkg, ...)
          bool enable= SvTRUE(set_line_input);
          if (sb_console_state_get_line_input(&cstate) != enable) {
             already_set= false;
-            if (!sb_console_state_set_line_input(&cstate, enable))
-               croak("set echo = %d failed", (int)enable);
+            if (!sb_console_state_set_line_input(&cstate, enable)) {
+               /* undo any change to echo before dying */
+               if (set_echo)
+                  sb_console_state_restore(&cstate);
+               croak("set line_input = %d failed", (int)enable);
+            }
          }
       }
       /* if user called 'maybe_new' and echo state aready matches requested
@@ -1072,7 +1098,7 @@ new(pkg, ...)
       if (ix == 1 && (set_echo || set_line_input) && already_set)
          XSRETURN(1);
       /* new blessed ConsoleState object */
-      ST(0)= objref= sv_2mortal(newRV_noinc(&PL_sv_yes));
+      ST(0)= objref= sv_newmortal();
       newSVrv(objref, pkg);
       /* move cstate into MAGIC on object */
       magic_cstate= secret_buffer_console_state_from_magic(objref, SECRET_BUFFER_MAGIC_AUTOCREATE);
@@ -1157,7 +1183,7 @@ new(class_or_obj, ...)
       Crypt::SecretBuffer::Exports::span = 4
    INIT:
       secret_buffer_span *span= secret_buffer_span_from_magic(class_or_obj, SECRET_BUFFER_MAGIC_UNDEF_OK);
-      SV **buf_field= span && SvTYPE(SvRV(class_or_obj)) == SVt_PVHV
+      SV **buf_field= span
          ? hv_fetchs((HV*)SvRV(class_or_obj), "buf", 0)
          : NULL;
       secret_buffer *buf= secret_buffer_from_magic(
@@ -1259,7 +1285,7 @@ pos(span, newval_sv= NULL)
          case 1: if (newval < span->pos) croak("lim must be >= pos");
                  span->lim= (size_t) newval; break;
          case 2: if (newval > SIZE_MAX - span->pos) newval = SIZE_MAX - span->pos;
-                 span->lim= span->pos + (size_t) newval;
+                 span->lim= span->pos + (size_t) newval; break;
          default: croak("BUG");
          }
       }
@@ -1275,17 +1301,17 @@ encoding(span, newval_sv= NULL)
    secret_buffer_span *span
    SV *newval_sv
    INIT:
-      SV *enc_const;
+      SV **enc_const;
       AV *encodings= get_av("Crypt::SecretBuffer::_encodings", 0);
       if (!encodings) croak("BUG");
    PPCODE:
       if (newval_sv)
          if (!parse_encoding(aTHX_ newval_sv, &span->encoding))
             croak("Invalid encoding");
-      enc_const= *av_fetch(encodings, span->encoding, 1);
-      if (!enc_const || !SvOK(enc_const))
+      enc_const= av_fetch(encodings, span->encoding, 0);
+      if (!enc_const || !*enc_const || !SvOK(*enc_const))
          croak("BUG");
-      PUSHs(enc_const);
+      PUSHs(*enc_const);
 
 const char *
 last_error(span)
@@ -1339,6 +1365,13 @@ scan(self, pattern=NULL, flags= 0)
       SV **sb_sv= hv_fetchs((HV*)SvRV(self), "buf", 1);
       secret_buffer *buf= secret_buffer_from_magic(*sb_sv, SECRET_BUFFER_MAGIC_OR_DIE);
       secret_buffer_parse parse;
+      /* Bits 4..7 indicate return type,
+       *   0 == return a span
+       *   1 == return bool
+       *   2 == return self
+       * Bits 8..11 indicate the operation */
+      int ret_type= (ix >> 4) & 0xF, op= (ix >> 8);
+      bool matched;
       if (!secret_buffer_parse_init(&parse, buf, span->pos, span->lim, span->encoding))
          croak("%s", parse.error);
       // Bit 0 indicates an op from the end of the buffer
@@ -1347,15 +1380,8 @@ scan(self, pattern=NULL, flags= 0)
       // Bit 1 indicates an anchored op
       if (ix & 2)
          flags |= SECRET_BUFFER_MATCH_ANCHORED;
-      // Bits 4..7 indicate return type,
-      //   0 == return a span
-      //   1 == return bool
-      //   2 == return self
-      int ret_type= (ix >> 4) & 0xF;
       if (ret_type != 1 && parse.encoding == SECRET_BUFFER_ENCODING_BASE64)
          croak("Cannot perform parse, trim, or scan on base64 (pos / lim of result would not be whole bytes)");
-      int op= (ix >> 8);
-      bool matched;
       if (!pattern) {
          if (op == 3 || op == 4 || op == 5)
             pattern= get_sv("Crypt::SecretBuffer::Span::default_trim_regex", 0);

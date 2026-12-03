@@ -494,6 +494,43 @@ subtest codepointcmp => sub {
    is( secret($utf16)->span(encoding => 'UTF16LE') cmp $unicode, 0, 'utf16 cmp utf8' );
 };
 
+# Regression: setting ->len always died with "BUG"
+subtest len_setter => sub {
+   my $s= secret("hello world")->span(2);
+   is( $s->len(3), 3, 'set len' );
+   is( [ $s->pos, $s->lim ], [ 2, 5 ], 'pos and lim' );
+   is( $s->length(4), 4, 'set length' );
+   is( $s->lim, 6, 'lim updated' );
+};
+
+# Regression: the internal-only encoding number 7 was accepted, and then ->encoding died
+subtest reject_internal_encoding => sub {
+   my $s= secret("abc")->span;
+   like( dies { $s->encoding(7) }, qr/Invalid encoding/, 'encoding(7) rejected' );
+   is( $s->encoding, ISO8859_1, 'encoding unchanged' );
+};
+
+# Regression: the charset parsed from a regex was cached on the variable holding the regex,
+# so assigning a different regex to the same variable kept using the old charset.
+subtest charset_cache_per_regex => sub {
+   my $buf= secret("123abc");
+   my $re= qr/[a-z]/;
+   is( [ $buf->scan($re) ], [ 3, 1 ], 'scan [a-z]' );
+   $re= qr/[0-9]/;
+   is( [ $buf->scan($re) ], [ 0, 1 ], 'scan [0-9] using same variable' );
+   my $span= $buf->span;
+   $re= qr/[a-z]/;
+   is( $span->scan($re)->pos, 3, 'Span->scan [a-z] using same variable' );
+};
+
+# Regression: codepoint U+0080 was tested against the byte-semantics bitmap
+subtest charset_codepoint_0x80 => sub {
+   my $s= secret("a\xC2\x80b")->span(encoding => UTF8);
+   my $found= $s->scan(qr/[[:cntrl:]]/);
+   ok( $found, 'U+0080 matches [[:cntrl:]]' );
+   is( $found && $found->pos, 1, 'found at byte 1' );
+};
+
 subtest clean_namespace => sub {
    my $ns= \%Crypt::SecretBuffer::Span::;
    my @public= qw(

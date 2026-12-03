@@ -13,6 +13,9 @@
  */
 static void *secret_buffer_auto_ctor(pTHX_ SV *owner) {
    secret_buffer *buf= NULL;
+   /* Perl code and the C API rely on the object being a hash, for stringify_mask */
+   if (SvTYPE(owner) != SVt_PVHV)
+      croak("Crypt::SecretBuffer object must be a blessed hashref");
    Newxz(buf, 1, secret_buffer);
    buf->wrapper= owner;
    return buf;
@@ -34,8 +37,9 @@ secret_buffer* secret_buffer_from_magic(SV *obj, int flags) {
 secret_buffer* secret_buffer_new(size_t capacity, SV **ref_out) {
    dTHX;
    SV *ref= sv_2mortal(newRV_noinc((SV*) newHV()));
+   secret_buffer *buf;
    sv_bless(ref, gv_stashpv("Crypt::SecretBuffer", GV_ADD));
-   secret_buffer *buf= secret_buffer_from_magic(ref, SECRET_BUFFER_MAGIC_AUTOCREATE);
+   buf= secret_buffer_from_magic(ref, SECRET_BUFFER_MAGIC_AUTOCREATE);
    if (capacity) secret_buffer_alloc_at_least(buf, capacity);
    if (ref_out) *ref_out= ref;
    return buf;
@@ -72,7 +76,7 @@ void secret_buffer_realloc(secret_buffer *buf, size_t new_capacity) {
       
       /* If has been exposed as "stringify" sv, update that SV */
       if (buf->stringify_sv) {
-         SvPVX(buf->stringify_sv)= buf->data;
+         SvPVX(buf->stringify_sv)= buf->data? buf->data : (char*) "";
          SvCUR(buf->stringify_sv)= buf->len;
       }
    }
@@ -141,6 +145,41 @@ const char *secret_buffer_SvPVbyte(SV *thing, STRLEN *len_out) {
    }
 }
 
+/* Return true if 'ptr' points into the allocated memory of 'buf'.
+ * Such pointers become invalid if 'buf' is reallocated, and their bytes can change if
+ * 'buf' is modified.
+ */
+static bool sb_points_into(secret_buffer *buf, const void *ptr) {
+   return buf->data && buf->capacity
+      && (const char*) ptr >= buf->data && (const char*) ptr < buf->data + buf->capacity;
+}
+
+/* For each of 'n' ranges that point into the memory of 'buf', copy the bytes into a
+ * temporary (mortal) SecretBuffer and update the range to point there, so that 'buf' can
+ * then be reallocated or overwritten while copying from the ranges.
+ */
+static void sb_unalias_ranges(pTHX_ secret_buffer *buf, secret_buffer_byte_range *ranges, int n) {
+   size_t alias_len= 0;
+   secret_buffer *tmp;
+   char *dst;
+   int i;
+   for (i= 0; i < n; i++)
+      if (ranges[i].len && sb_points_into(buf, ranges[i].ptr))
+         alias_len += ranges[i].len;
+   if (!alias_len)
+      return;
+   tmp= secret_buffer_new(alias_len, NULL);
+   secret_buffer_set_len(tmp, alias_len);
+   dst= tmp->data;
+   for (i= 0; i < n; i++) {
+      if (ranges[i].len && sb_points_into(buf, ranges[i].ptr)) {
+         memcpy(dst, ranges[i].ptr, ranges[i].len);
+         ranges[i].ptr= (const U8*) dst;
+         dst += ranges[i].len;
+      }
+   }
+}
+
 /* Overwrite the span of the buffer with the contents of the SV, taking into account
  * whether it might be a scalar-ref, SecretBuffer, or SecretBuffer::Span.
  */
@@ -149,12 +188,18 @@ void secret_buffer_splice(secret_buffer *buf, size_t ofs, size_t len,
 ) {
    dTHX;
    size_t tail_len;
-   const char *splice_pos;
+   char *splice_pos;
+   secret_buffer_byte_range repl;
 
    if (ofs > buf->len)
       croak("Attempt to splice beyond end of buffer");
-   if (ofs + len > buf->len)
+   if (len > buf->len - ofs)
       len= buf->len - ofs;
+   /* If the replacement comes from this same buffer, copy it out first */
+   repl.ptr= (const U8*) replacement;
+   repl.len= replacement_len;
+   sb_unalias_ranges(aTHX_ buf, &repl, 1);
+   replacement= (const char*) repl.ptr;
 
    tail_len= buf->len - (ofs + len);
    if (replacement_len > len) /* buffer is growing */
@@ -228,19 +273,24 @@ IV secret_buffer_append_random(secret_buffer *buf, size_t n, unsigned flags) {
       got= read(fd, buf->data + buf->len, n);
       #endif
       if (got <= 0) {
-         if (got < 0 && errno == EINTR)
+         int err= errno;
+         if (got < 0 && err == EINTR)
             continue; /* keep trying */
-         if ((flags & SECRET_BUFFER_NONBLOCK) && (got == 0 || errno == EWOULDBLOCK || errno == EAGAIN))
+         if ((flags & SECRET_BUFFER_NONBLOCK) && (got == 0 || err == EWOULDBLOCK || err == EAGAIN))
             break; /* user requested a single try */
          #ifdef HAVE_GETRANDOM
-         croak_with_syserror("getrandom", errno);
+         croak_with_syserror("getrandom", err);
          #else
-         croak_with_syserror("read /dev/random", errno);
+         close(fd);
+         croak_with_syserror("read /dev/random", err);
          #endif
       }
       secret_buffer_set_len(buf, buf->len + got);
       n -= got;
    }
+   #ifndef HAVE_GETRANDOM
+   close(fd);
+   #endif
 #endif
    return (IV)(buf->len - orig_len);
 }
