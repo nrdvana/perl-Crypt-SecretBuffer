@@ -185,29 +185,6 @@ Only remove from the end of the Span
 
 =back
 
-=method parse_lenprefixed
-
-  ($str)= $span->parse_lenprefixed         # count=1
-    or croak $span->last_error;
-  @spans= $span->parse_lenprefixed(5);     # count=5
-  @spans= $span->parse_lenprefixed(-1);    # count=as many as available
-
-Parse one or more length-prefixed spans from the start of this span, returning a list of Span
-objects and updating C<pos> if fully successful.  Each length is a variable-length
-Base128-BigEndian integer (C<w> in perl's C<pack>), as written by
-L<Crypt::SecretBuffer/append_lenprefixed>.
-
-This is shorthand for C<< parse_packed("(w/a*)$count") >>, with C<*> for a C<$count> of C<-1>.
-For other length encodings, use L</parse_packed> directly, like
-C<< $span->parse_packed('(N/a*)*') >>.
-
-If I<all> repetitions succeed, it advances L</pos> of the span it was called on and returns the
-list of Spans.  If I<any> fail (due to early end of span or integer overflow) this returns an
-empty list and sets the L</last_error> attribute.  For C<$count == -1>, the final
-length-prefixed string must end at exactly the end of the span, or it is considered a failure.
-A C<$count> of C<-1> on an empty span succeeds with an empty list, so check L</last_error> to
-tell this apart from failure.
-
 =method parse_base128be
 
   $len= $span->parse_base128be;
@@ -242,16 +219,34 @@ message.  Integers are returned as plain (non-secret) perl numbers.  Bytes (C<a>
 as Span objects referring to this span's buffer, so the secret is never copied into a perl
 scalar.
 
-C<unpack> and C<unpack_to_array> do not change L</pos>.  C<parse_packed> and
-C<parse_packed_to_array> advance L</pos> past the bytes they decoded, but only if the whole
-format succeeded.
+=over
 
-If the span does not hold the data the format describes, these return an empty list (or
-C<undef> for the C<_to_array> variants), set L</last_error> and L</bytes_needed>, and leave L</pos>
-unchanged.
-They die if the C<$format> is invalid or unsupported.
+=item Variants
 
 =over
+
+=item unpack
+
+Returns a list.  Does not modify C<pos>.
+
+=item unpack_to_array
+
+Returns an arrayref.  Does not modify C<pos>.
+
+=item parse_packed
+
+Returns a list.  Advances C</pos> on success.
+
+=item parse_packed_to_array
+
+Returns n arrayref.  Advances C</pos> on success.
+
+=back
+
+If the span does not hold the data the format describes, these return an empty list (or
+C<undef> for the C<_to_array> variants), set L</last_error> and L</bytes_needed>, and leave
+L</pos> unchanged.
+They die if the C<$format> is invalid or unsupported.
 
 =item Supported codes
 
@@ -302,6 +297,27 @@ supported.
 
 On perls with 32-bit integers, 64-bit values which don't fit are returned as L<Math::BigInt>
 objects.
+
+=method parse_lenprefixed
+
+  ($str)= $span->parse_lenprefixed         # count=1
+    or croak $span->last_error;
+  @spans= $span->parse_lenprefixed(5);     # count=5
+  @spans= $span->parse_lenprefixed(-1);    # count=as many as available
+
+Parse one or more length-prefixed spans from the start of this span, returning a list of Span
+objects and updating C<pos> if fully successful.  Each length is a variable-length
+Base128-BigEndian integer (C<w> in perl's C<pack>), as written by
+L<Crypt::SecretBuffer/append_lenprefixed>.
+
+This is shorthand for C<< parse_packed("(w/a*)$count") >>, with C<*> for a C<$count> of C<-1>.
+
+If I<all> repetitions succeed, it advances L</pos> of the span it was called on and returns the
+list of Spans.  If I<any> fail (due to early end of span or integer overflow) this returns an
+empty list and sets the L</last_error> attribute.  For C<$count == -1>, the final
+length-prefixed string must end at exactly the end of the span, or it is considered a failure.
+A C<$count> of C<-1> on an empty span succeeds with an empty list, so check L</last_error> to
+tell this apart from failure.
 
 =method consume_bom
 
